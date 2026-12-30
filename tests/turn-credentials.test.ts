@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fetchIceServers } from "../src/lib/turn-credentials";
+import { fetchIceServers, hasTurn } from "../src/lib/turn-credentials";
 
 const STUN_ONLY = [{ urls: "stun:stun.l.google.com:19302" }];
 
@@ -28,10 +28,7 @@ test("falls back to STUN-only on a malformed payload", async (t) => {
   assert.deepEqual(await fetchIceServers(), STUN_ONLY);
 });
 
-test("prefixes the fetch with the provided base URL, for the desktop app", async (t) => {
-  t.mock.method(globalThis, "fetch", async (url: string) => {
-    assert.equal(url, "https://lumen.example/api/turn");
-    return new Response(JSON.stringify({ iceServers: STUN_ONLY }), { status: 200 });
-  });
-  assert.deepEqual(await fetchIceServers("https://lumen.example"), STUN_ONLY);
+test("tells relay servers apart from STUN", () => {
+  assert.equal(hasTurn(STUN_ONLY), false);
+  assert.equal(hasTurn([{ urls: ["stun:a", "turns:b"] }]), true);
 });

@@ -1,6 +1,7 @@
 import type { VideoCodec } from "./codec-preference";
 export type StreamMode = "balanced" | "smooth" | "detail";
-export type StreamResolution = 720 | 1080 | "source";
+/** 540 is only reached by automatic adaptation. */
+export type StreamResolution = 540 | 720 | 1080 | "source";
 export type StreamFrameRate = 15 | 30 | 60;
 export type StreamSettings = {
   mode: StreamMode;
@@ -18,9 +19,10 @@ export const defaultStreamSettings: StreamSettings = {
 };
 
 const bitrateLimits: Record<StreamResolution, Record<StreamFrameRate, number>> = {
-  720: { 15: 1_200_000, 30: 2_500_000, 60: 4_000_000 },
-  1080: { 15: 2_000_000, 30: 4_000_000, 60: 6_000_000 },
-  source: { 15: 3_000_000, 30: 6_000_000, 60: 8_000_000 },
+  540: { 15: 800_000, 30: 1_500_000, 60: 2_500_000 },
+  720: { 15: 1_500_000, 30: 3_000_000, 60: 5_000_000 },
+  1080: { 15: 3_000_000, 30: 5_000_000, 60: 9_000_000 },
+  source: { 15: 4_000_000, 30: 8_000_000, 60: 14_000_000 },
 };
 
 export function contentHintForSettings(settings: StreamSettings): "text" | "detail" | "motion" {
@@ -36,12 +38,19 @@ export function captureConstraintsForSettings(settings: StreamSettings): MediaTr
   };
 }
 
-type ScopedDisplayMediaOptions = DisplayMediaStreamOptions & { systemAudio: "include"; windowAudio: "window" };
+type ScopedAudioConstraints = MediaTrackConstraints & { restrictOwnAudio: boolean };
+type ScopedDisplayMediaOptions = DisplayMediaStreamOptions & { audio: ScopedAudioConstraints; systemAudio: "include"; windowAudio: "window" };
+
+// restrictOwnAudio keeps the room's own playback out of a monitor share, so viewers do not hear
+// themselves back. The voice filters would damage music and game sound.
+const captureAudioConstraints: ScopedAudioConstraints = {
+  restrictOwnAudio: true, echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+};
 
 export function displayCaptureOptions(settings: StreamSettings): ScopedDisplayMediaOptions {
   return {
     video: { ...captureConstraintsForSettings(settings), displaySurface: "window" },
-    audio: true,
+    audio: captureAudioConstraints,
     systemAudio: "include",
     windowAudio: "window",
   };
@@ -85,9 +94,15 @@ async function updateScreenSettings(sender: RTCRtpSender, settings: StreamSettin
   try {
     const parameters = sender.getParameters();
     if (!parameters.encodings?.length) parameters.encodings = [{}];
-    Object.assign(parameters.encodings[0], encodingForSettings(settings, sender.track?.getSettings().height));
-    if (bitrateBudget !== undefined) parameters.encodings[0].maxBitrate = Math.min(parameters.encodings[0].maxBitrate!, Math.max(100_000, bitrateBudget));
-    parameters.degradationPreference = settings.mode === "smooth" ? "maintain-framerate" : settings.mode === "detail" ? "maintain-resolution" : "balanced";
+    const encoding = encodingForSettings(settings, sender.track?.getSettings().height);
+    if (bitrateBudget !== undefined) encoding.maxBitrate = Math.min(encoding.maxBitrate!, Math.max(100_000, bitrateBudget));
+    const preference: RTCDegradationPreference = settings.mode === "smooth" ? "maintain-framerate" : settings.mode === "detail" ? "maintain-resolution" : "balanced";
+    const current = parameters.encodings[0];
+    // Polling runs every two seconds; do not reconfigure the encoder when nothing changed.
+    if (parameters.degradationPreference === preference && current.maxBitrate === encoding.maxBitrate
+      && current.maxFramerate === encoding.maxFramerate && current.scaleResolutionDownBy === encoding.scaleResolutionDownBy) return true;
+    Object.assign(current, encoding);
+    parameters.degradationPreference = preference;
     await sender.setParameters(parameters);
     return true;
   } catch {

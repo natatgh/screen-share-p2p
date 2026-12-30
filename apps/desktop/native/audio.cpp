@@ -43,9 +43,43 @@ static int fail(const char* stage, HRESULT result) {
   return 1;
 }
 
-static BOOL CALLBACK printVisibleWindow(HWND hwnd, LPARAM) {
+static bool isStoreAppFrame(DWORD processId) {
+  HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, processId);
+  if (!process) return false;
+  wchar_t path[MAX_PATH] = {};
+  DWORD length = MAX_PATH;
+  const BOOL ok = QueryFullProcessImageNameW(process, 0, path, &length);
+  CloseHandle(process);
+  if (!ok) return false;
+  const wchar_t* name = std::wcsrchr(path, L'\\');
+  return _wcsicmp(name ? name + 1 : path, L"ApplicationFrameHost.exe") == 0;
+}
+
+struct ChildSearch { DWORD frameProcess; DWORD appProcess; };
+
+static BOOL CALLBACK findAppChild(HWND child, LPARAM param) {
+  auto* search = reinterpret_cast<ChildSearch*>(param);
   DWORD processId = 0;
-  if (IsWindowVisible(hwnd) && GetWindowThreadProcessId(hwnd, &processId) && processId) {
+  if (!GetWindowThreadProcessId(child, &processId) || !processId || processId == search->frameProcess) return TRUE;
+  search->appProcess = processId;
+  return FALSE;
+}
+
+// Microsoft Store windows belong to a shared frame host; the app that plays sound owns a child window.
+// Returns 0 when that app cannot be identified (a minimized Store window detaches it).
+static DWORD windowAppProcess(HWND hwnd) {
+  DWORD processId = 0;
+  if (!GetWindowThreadProcessId(hwnd, &processId) || !processId || !isStoreAppFrame(processId)) return processId;
+  ChildSearch search{processId, 0};
+  EnumChildWindows(hwnd, findAppChild, reinterpret_cast<LPARAM>(&search));
+  return search.appProcess;
+}
+
+static BOOL CALLBACK printVisibleWindow(HWND hwnd, LPARAM) {
+  if (!IsWindowVisible(hwnd)) return TRUE;
+  DWORD processId = windowAppProcess(hwnd);
+  if (!processId) GetWindowThreadProcessId(hwnd, &processId);
+  if (processId) {
     std::printf("W %llu %lu\n", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(hwnd)), processId);
   }
   return TRUE;
@@ -85,7 +119,8 @@ int wmain(int argc, wchar_t** argv) {
   } else {
     HWND hwnd = reinterpret_cast<HWND>(static_cast<uintptr_t>(id));
     if (!IsWindow(hwnd)) return fail("Janela não encontrada", E_INVALIDARG);
-    if (!GetWindowThreadProcessId(hwnd, &processId) || !processId) return fail("Processo da janela indisponível", E_FAIL);
+    processId = windowAppProcess(hwnd);
+    if (!processId) return fail("Processo da janela indisponível", E_FAIL);
   }
 
   HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);

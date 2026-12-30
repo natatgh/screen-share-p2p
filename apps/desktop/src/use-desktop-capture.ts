@@ -58,7 +58,7 @@ export function useDesktopCapture(selected: CaptureSource | null, includeAudio: 
     },
     onSourceChange: (listener) => window.lumenDesktop.onCaptureRetarget((sourceId) => listener(async () => {
       // Legacy desktop constraints: unlike getDisplayMedia they need no click, and this swap comes from the main process.
-      const next = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop", chromeMediaSourceId: sourceId } } } as MediaStreamConstraints);
+      const next = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory: { chromeMediaSource: "desktop", chromeMediaSourceId: sourceId, maxFrameRate: 60 } } } as MediaStreamConstraints);
       return next.getVideoTracks()[0];
     })),
     stop: () => {

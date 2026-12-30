@@ -11,6 +11,7 @@ export type DesktopBridge = {
   onAudioError(callback: (message: string) => void): () => void;
   onUpdate(callback: (status: string) => void): () => void;
   checkUpdate(): Promise<void>;
+  getIceServers(): Promise<RTCIceServer[]>;
   getRuntimeMetrics(): Promise<{ cpuPercent: number; memoryMb: number }>;
   getVersion(): Promise<string>;
   openReleases(): Promise<void>;
@@ -20,5 +21,4 @@ declare global {
   interface Window { lumenDesktop: DesktopBridge }
   const __SUPABASE_URL__: string;
   const __SUPABASE_KEY__: string;
-  const __APP_URL__: string;
 }

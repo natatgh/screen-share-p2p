@@ -3,17 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { connectRoom, type Signal, type Signaling, type SignalingConfig } from "./signaling";
 import { readPeerMetrics, type PeerMetrics, type StatsSnapshot } from "./rtc-stats";
-import { effectiveSettings, initialAdaptation, nextAdaptation, sharedBitrateBudget, type AdaptationState } from "./adaptive-quality";
+import { effectiveSettings, initialAdaptation, nextAdaptation, nextGlobalAdaptation, sharedBitrateBudget, type AdaptationState } from "./adaptive-quality";
 import { applyScreenSettings, captureConstraintsForSettings, contentHintForSettings, defaultStreamSettings, displayCaptureOptions, removeUnscopedWindowAudio, type StreamSettings } from "./stream-quality";
 
 import { DiagnosticReport, playbackFps, type RuntimeMetrics } from "./diagnostic-report";
 import { preferVideoCodec } from "./codec-preference";
 import { PeerRecovery, candidateMatchesDescription } from "./peer-recovery";
-import { fetchIceServers } from "./turn-credentials";
+import { fetchIceServers, hasTurn, STUN_ONLY } from "./turn-credentials";
+import { requestStereoAudio } from "./opus-stereo";
 import { acquireRoomLock } from "./room-lock";
 import { isLockedOut } from "./room-policy";
 
-const STUN_ONLY: RTCIceServer[] = [{ urls: "stun:stun.l.google.com:19302" }];
+/** TURN credentials last one hour; renew early so late joins and ICE restarts never use expired ones. */
+const ICE_REFRESH_MS = 45 * 60_000;
+const ICE_CHECK_MS = 5 * 60_000;
 type Link = { pc: RTCPeerConnection; pending: RTCIceCandidateInit[]; recovery?: PeerRecovery; renegotiate?: () => Promise<void> };
 type Remote = { id: string; stream: MediaStream };
 type TrackFactory = () => Promise<MediaStreamTrack>;
@@ -25,7 +28,7 @@ export type RoomCapture = {
 };
 /** How long a lost source may stay gone before the share ends, when the platform can follow it elsewhere. */
 const SOURCE_RETURN_GRACE_MS = 60_000;
-export type RoomOptions = { capture?: RoomCapture; signaling?: SignalingConfig; runtimeMetrics?: () => Promise<RuntimeMetrics>; turnBaseUrl?: string };
+export type RoomOptions = { capture?: RoomCapture; signaling?: SignalingConfig; runtimeMetrics?: () => Promise<RuntimeMetrics>; /** Platform source of ICE servers; the web asks its own API. */ iceServers?: () => Promise<RTCIceServer[]> };
 
 export function useRoom(room: string, options?: RoomOptions) {
   const optionsRef = useRef(options);
@@ -34,6 +37,7 @@ export function useRoom(room: string, options?: RoomOptions) {
   const ownerRef = useRef(false);
   const firstSync = useRef(true);
   const iceServersRef = useRef<RTCIceServer[]>(STUN_ONLY);
+  const iceFetchedAt = useRef(0);
   const signaling = useRef<Signaling | null>(null);
   const local = useRef<MediaStream | null>(null);
   const outbound = useRef(new Map<string, Link>());
@@ -65,6 +69,15 @@ export function useRoom(room: string, options?: RoomOptions) {
 
   const send = useCallback((to: string, owner: string, kind: Signal["kind"], data?: Signal["data"]) => {
     return signaling.current?.send({ from: self.current, to, owner, kind, data }) ?? Promise.resolve(false);
+  }, []);
+
+  const refreshIceServers = useCallback(async () => {
+    if (Date.now() - iceFetchedAt.current < ICE_REFRESH_MS) return;
+    const servers = await (optionsRef.current?.iceServers ?? fetchIceServers)().catch(() => STUN_ONLY);
+    if (hasTurn(servers)) iceFetchedAt.current = Date.now();
+    // A failed renewal must not discard credentials that may still work.
+    else if (hasTurn(iceServersRef.current)) return;
+    iceServersRef.current = servers.length ? servers : STUN_ONLY;
   }, []);
 
   const closeOutbound = useCallback((id: string, notify: boolean) => {
@@ -101,7 +114,10 @@ export function useRoom(room: string, options?: RoomOptions) {
       if (pc.signalingState !== "stable") throw new Error("Negotiation pending");
       offered = false;
       preferVideoCodec(pc, settingsRef.current.codec);
-      if (restart) pc.restartIce();
+      if (restart) {
+        pc.setConfiguration({ iceServers: iceServersRef.current });
+        pc.restartIce();
+      }
       await pc.setLocalDescription(await pc.createOffer());
       if (!await send(id, self.current, "offer", pc.localDescription?.toJSON())) {
         await pc.setLocalDescription({ type: "rollback" });
@@ -285,7 +301,6 @@ export function useRoom(room: string, options?: RoomOptions) {
     firstSync.current = true;
     setOwner(false); setRoomLocked(false); setLockedOut(false); setKicked(false); setDuplicateTab(false);
     report.current.reset();
-    void fetchIceServers(optionsRef.current?.turnBaseUrl).then((servers) => { iceServersRef.current = servers; });
     const currentOutbound = outbound.current;
     const currentInbound = inbound.current;
     const currentAdaptation = adaptation.current;
@@ -332,6 +347,7 @@ export function useRoom(room: string, options?: RoomOptions) {
           if (signal.kind === "offer" && signal.owner === signal.from && signal.data) {
             const existing = currentInbound.get(signal.from);
             const pc = existing?.pc ?? new RTCPeerConnection({ iceServers: iceServersRef.current });
+            if (existing) pc.setConfiguration({ iceServers: iceServersRef.current });
             const link: Link = existing ?? { pc, pending: [] };
             currentInbound.set(signal.from, link);
             let answered = false;
@@ -351,7 +367,9 @@ export function useRoom(room: string, options?: RoomOptions) {
             };
             try {
               await pc.setRemoteDescription(signal.data as RTCSessionDescriptionInit);
-              await pc.setLocalDescription(await pc.createAnswer());
+              const answer = await pc.createAnswer();
+              // A browser that refuses the edited answer still gets the default audio.
+              await pc.setLocalDescription({ type: "answer", sdp: requestStereoAudio(answer.sdp ?? "") }).catch(() => pc.setLocalDescription(answer));
               if (!await send(signal.from, signal.from, "answer", pc.localDescription?.toJSON())) throw new Error("Signal unavailable");
               answered = true;
               for (const candidate of earlyIce) send(signal.from, signal.from, "ice", candidate);
@@ -369,13 +387,18 @@ export function useRoom(room: string, options?: RoomOptions) {
         },
       }, optionsRef.current?.signaling);
     };
-    void acquireRoomLock(room).then((lock) => {
+    const iceTimer = setInterval(() => void refreshIceServers(), ICE_CHECK_MS);
+    void acquireRoomLock(room).then(async (lock) => {
       if (cancelled) { lock.release(); return; }
       releaseLock = lock.release;
-      if (lock.acquired) connect(); else setDuplicateTab(true);
+      if (!lock.acquired) { setDuplicateTab(true); return; }
+      // Peers created before the credentials arrive would never have a relay. The fetch has its own short timeout.
+      await refreshIceServers();
+      if (!cancelled) connect();
     });
     return () => {
       cancelled = true;
+      clearInterval(iceTimer);
       releaseLock();
       clearSourceLost();
       signaling.current?.close();
@@ -387,7 +410,7 @@ export function useRoom(room: string, options?: RoomOptions) {
       local.current = null;
       optionsRef.current?.capture?.stop?.();
     };
-  }, [room, closeInbound, closeOutbound, send, startOutbound, stopSharing, clearSourceLost]);
+  }, [room, closeInbound, closeOutbound, send, startOutbound, stopSharing, clearSourceLost, refreshIceServers]);
 
   useEffect(() => {
     let active = true;
@@ -415,9 +438,7 @@ export function useRoom(room: string, options?: RoomOptions) {
         const samples = result.flatMap((item) => item.status === "fulfilled" && item.value ? [item.value] : []);
         const senders = samples.filter((sample) => sample.direction === "send" && sample.connection === "connected");
         if (adaptiveRef.current) {
-          const cpuSample = senders.find((sample) => sample.qualityLimitationReason === "cpu");
-          const healthySample = senders.find((sample) => sample.qualityLimitationReason === "none");
-          if (cpuSample || healthySample) globalAdaptation.current = nextAdaptation(globalAdaptation.current, { ...(cpuSample ?? healthySample!), rttMs: null, lossPercent: null, captureFps: cpuSample?.captureFps ?? null }, settingsRef.current, Date.now());
+          globalAdaptation.current = nextGlobalAdaptation(globalAdaptation.current, senders, settingsRef.current, Date.now());
           const globalStep = globalAdaptation.current.step;
           const track = local.current?.getVideoTracks()[0];
           if (track && captureStep.current !== globalStep) {
@@ -433,14 +454,12 @@ export function useRoom(room: string, options?: RoomOptions) {
             const link = outbound.current.get(sample.id);
             if (!link) continue;
             const prior = adaptation.current.get(sample.id) ?? { ...initialAdaptation };
-            const next = adaptiveRef.current ? nextAdaptation(prior, sample, settingsRef.current, Date.now()) : { ...initialAdaptation };
+            const next = adaptiveRef.current ? nextAdaptation(prior, sample, settingsRef.current, Date.now(), budget) : { ...initialAdaptation };
             adaptation.current.set(sample.id, next);
             const sender = link.pc.getSenders().find((item) => item.track?.kind === "video");
             if (sender) {
               const effective = effectiveSettings(settingsRef.current, Math.max(globalStep, next.step) as 0 | 1 | 2);
-              const peerBudget = sample.availableOutgoingKbps !== null && sample.availableOutgoingKbps > 0 ? sample.availableOutgoingKbps * 800 : Infinity;
-              const limit = Math.min(budget ?? Infinity, peerBudget);
-              if (!await applyScreenSettings(sender, effective, Number.isFinite(limit) ? limit : undefined)) setSettingsWarning("Seu navegador limitou o ajuste automático do envio.");
+              if (!await applyScreenSettings(sender, effective, budget)) setSettingsWarning("Seu navegador limitou o ajuste automático do envio.");
             }
           }
         }
@@ -459,12 +478,12 @@ export function useRoom(room: string, options?: RoomOptions) {
     // minutes for its next scheduled retry; resume immediately on return.
     const onVisible = () => {
       if (document.visibilityState !== "visible") return;
-      for (const link of outbound.current.values()) link.recovery?.retryNow();
+      void refreshIceServers().then(() => { for (const link of outbound.current.values()) link.recovery?.retryNow(); });
       void poll();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => { active = false; clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
-  }, [room]);
+  }, [room, refreshIceServers]);
 
   const exportDiagnostics = useCallback(() => {
     const url = URL.createObjectURL(new Blob([report.current.serialize()], { type: "application/json" }));
