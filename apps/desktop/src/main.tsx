@@ -51,7 +51,7 @@ function Session({ code, leave }: { code: string; leave: () => void }) {
         capture,
         runtimeMetrics,
         signaling: { url: __SUPABASE_URL__, key: __SUPABASE_KEY__, localHost: "localhost", production: import.meta.env.PROD },
-        turnBaseUrl: __APP_URL__,
+        iceServers: () => window.lumenDesktop.getIceServers(),
       }}
       pickSource={pickSource}
       notice={audioWarning}

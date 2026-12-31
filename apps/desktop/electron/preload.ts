@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("lumenDesktop", {
     return () => ipcRenderer.removeListener("update:status", listener);
   },
   checkUpdate: () => ipcRenderer.invoke("update:check"),
+  getIceServers: () => ipcRenderer.invoke("turn:servers"),
   getRuntimeMetrics: () => ipcRenderer.invoke("app:metrics"),
   getVersion: () => ipcRenderer.invoke("app:version"),
   openReleases: () => ipcRenderer.invoke("app:releases"),

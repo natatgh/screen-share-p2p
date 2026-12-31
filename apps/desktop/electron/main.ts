@@ -6,6 +6,7 @@ import type { Readable } from "node:stream";
 import { checkForUpdate, installPendingUpdate, type Distribution } from "./updater";
 import { audioSourceArgs } from "./audio-source";
 import { createSourceFollower } from "./source-follower";
+import { fetchTurnServers } from "./turn";
 import { parseProcessSnapshot, type ProcessSnapshot } from "./window-family";
 
 let mainWindow: BrowserWindow | null = null;
@@ -113,6 +114,8 @@ async function createWindow(): Promise<void> {
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true, sandbox: true, nodeIntegration: false,
+      // Sharing normally happens with Lumen behind the shared app; throttling would starve audio and stats.
+      backgroundThrottling: false,
     },
   });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -157,6 +160,7 @@ app.whenReady().then(async () => {
   ipcMain.handle("capture:unfollow", (event) => { trusted(event); follower.stop(); });
   ipcMain.handle("audio:start", async (event) => { trusted(event); audioWanted = true; return startAudio(); });
   ipcMain.handle("audio:stop", (event) => { trusted(event); audioWanted = false; stopAudio(); });
+  ipcMain.handle("turn:servers", (event) => { trusted(event); return fetchTurnServers(); });
   ipcMain.handle("app:metrics", (event) => {
     trusted(event);
     const metrics = app.getAppMetrics();

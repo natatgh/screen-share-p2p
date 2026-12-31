@@ -5,10 +5,10 @@ import { applyScreenSettings, captureConstraintsForSettings, contentHintForSetti
 test("resolution and frame rate can be selected independently", () => {
   assert.deepEqual(defaultStreamSettings, { mode: "balanced", resolution: 1080, frameRate: 30 });
   assert.deepEqual(encodingForSettings({ mode: "smooth", resolution: 720, frameRate: 60 }, 1440), {
-    maxBitrate: 4_000_000, maxFramerate: 60, scaleResolutionDownBy: 2,
+    maxBitrate: 5_000_000, maxFramerate: 60, scaleResolutionDownBy: 2,
   });
   assert.deepEqual(encodingForSettings({ mode: "detail", resolution: "source", frameRate: 15 }, 2160), {
-    maxBitrate: 3_000_000, maxFramerate: 15, scaleResolutionDownBy: 1,
+    maxBitrate: 4_000_000, maxFramerate: 15, scaleResolutionDownBy: 1,
   });
   assert.equal(encodingForSettings({ mode: "balanced", resolution: 1080, frameRate: 30 }, 720).scaleResolutionDownBy, 1);
   assert.deepEqual(captureConstraintsForSettings({ mode: "balanced", resolution: "source", frameRate: 60 }), {
@@ -29,14 +29,15 @@ test("changing settings updates the video sender", async () => {
 
   assert.equal(await applyScreenSettings(sender, { mode: "smooth", resolution: 720, frameRate: 60 }), true);
   assert.equal(applied?.encodings[0].scaleResolutionDownBy, 3);
-  assert.equal(applied?.encodings[0].maxBitrate, 4_000_000);
+  assert.equal(applied?.encodings[0].maxBitrate, 5_000_000);
   assert.equal(applied?.encodings[0].maxFramerate, 60);
   assert.equal(applied?.degradationPreference, "maintain-framerate");
 });
 
 test("capture offers tab, monitor, and window-scoped audio", () => {
   const options = displayCaptureOptions(defaultStreamSettings);
-  assert.equal(options.audio, true);
+  assert.equal(options.audio.restrictOwnAudio, true);
+  assert.equal(options.audio.echoCancellation, false);
   assert.equal(options.systemAudio, "include");
   assert.equal(options.windowAudio, "window");
   assert.equal((options.video as MediaTrackConstraints).displaySurface, "window");
@@ -62,6 +63,21 @@ test("overlapping sender updates retain order and cap the shared upload budget",
     applyScreenSettings(sender, defaultStreamSettings, 2_000_000),
   ]), [true, true]);
   assert.deepEqual(rates, [1_000_000, 2_000_000]);
+});
+
+test("an unchanged setting does not reconfigure the encoder", async () => {
+  let parameters = { encodings: [{}] } as RTCRtpSendParameters;
+  let calls = 0;
+  const sender = {
+    track: { getSettings: () => ({ height: 1080 }) },
+    getParameters: () => structuredClone(parameters),
+    setParameters: async (next: RTCRtpSendParameters) => { parameters = next; calls++; },
+  } as unknown as RTCRtpSender;
+  await applyScreenSettings(sender, defaultStreamSettings);
+  assert.equal(await applyScreenSettings(sender, defaultStreamSettings), true);
+  assert.equal(calls, 1);
+  await applyScreenSettings(sender, defaultStreamSettings, 1_000_000);
+  assert.equal(calls, 2);
 });
 
 test("unknown display surfaces never retain a potentially system-wide audio track", () => {

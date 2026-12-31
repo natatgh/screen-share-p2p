@@ -82,6 +82,17 @@ const resolutions: { value: StreamResolution; label: string }[] = [
 ];
 const frameRates: StreamFrameRate[] = [15, 30, 60];
 
+/** Applies on Enter or blur: every keystroke would otherwise reconfigure the live stream. */
+function UploadBudget({ value, onCommit }: { value: number | undefined; onCommit: (next: number | undefined) => void }) {
+  const [draft, setDraft] = useState(value === undefined ? "" : String(value));
+  const commit = () => {
+    const parsed = Number(draft);
+    const next = parsed > 0 ? parsed : undefined;
+    if (next !== value) onCommit(next);
+  };
+  return <label className="mode-control">UPLOAD TOTAL (Mb/s, opcional)<input type="number" min="1" max="1000" placeholder="Automático" value={draft} onChange={(event) => setDraft(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === "Enter") commit(); }} /></label>;
+}
+
 function QualityPanel({ settings, warning, onChange }: { settings: StreamSettings; warning: string; onChange: (next: StreamSettings) => Promise<void> }) {
   return <section id="stream-settings" className="quality-panel" aria-label="Configurar qualidade da transmissão">
     <div className="quality-panel-heading"><div><strong>Qualidade da transmissão</strong><span>Escolha como equilibrar nitidez e movimento.</span></div><SlidersHorizontal size={19} /></div>
@@ -90,7 +101,7 @@ function QualityPanel({ settings, warning, onChange }: { settings: StreamSetting
       <div className="quality-option"><div className="quality-option-title">RESOLUÇÃO</div><div className="segment-control" role="group" aria-label="Resolução da transmissão">{resolutions.map((option) => <button key={option.value} type="button" aria-pressed={settings.resolution === option.value} className={settings.resolution === option.value ? "selected" : ""} onClick={() => void onChange({ ...settings, resolution: option.value })}>{option.label}</button>)}</div></div>
       <div className="quality-option"><div className="quality-option-title">QUADROS POR SEGUNDO</div><div className="segment-control" role="group" aria-label="Quadros por segundo">{frameRates.map((frameRate) => <button key={frameRate} type="button" aria-pressed={settings.frameRate === frameRate} className={settings.frameRate === frameRate ? "selected" : ""} onClick={() => void onChange({ ...settings, frameRate })}>{frameRate}</button>)}</div></div>
     </div>
-    <label className="mode-control">UPLOAD TOTAL (Mb/s, opcional)<input type="number" min="1" max="1000" placeholder="Automático" value={settings.uploadBudgetMbps ?? ""} onChange={(e) => void onChange({ ...settings, uploadBudgetMbps: Number(e.target.value) > 0 ? Number(e.target.value) : undefined })} /></label>
+    <UploadBudget value={settings.uploadBudgetMbps} onCommit={(uploadBudgetMbps) => void onChange({ ...settings, uploadBudgetMbps })} />
     <p className="quality-note">O navegador e a conexão podem limitar a resolução e os FPS efetivos. 60 FPS exige mais CPU e upload por espectador.</p>
     {warning && <p className="quality-warning" role="status">{warning}</p>}
   </section>;
@@ -116,9 +127,11 @@ export type RoomViewProps = {
 };
 
 function describeBrowserBroadcast(sharing: boolean, stream: MediaStream | null): string {
-  if (!sharing) return "Aba: som da aba. Monitor: som do sistema. Janela com som isolado: use o Desktop.";
+  if (!sharing) return "Aba: só o som da aba. Janela: som de todo o aplicativo. Monitor: som do sistema.";
   if (!stream?.getAudioTracks().length) return "Sem áudio compartilhado. Habilite o som no seletor do navegador.";
-  return stream.getVideoTracks()[0]?.getSettings().displaySurface === "monitor" ? "Áudio do sistema ativo." : "Áudio da aba selecionada ativo.";
+  const surface = stream.getVideoTracks()[0]?.getSettings().displaySurface;
+  if (surface === "monitor") return "Áudio do sistema ativo.";
+  return surface === "window" ? "Áudio do aplicativo ativo; pode incluir outras janelas dele." : "Áudio da aba selecionada ativo.";
 }
 
 function RoomBlocked({ title, message, homeLink }: { title: string; message: string; homeLink: HomeLink }) {

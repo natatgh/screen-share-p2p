@@ -26,3 +26,18 @@ test("PCM ring handles split stereo frames, resampling, bursts and silence", () 
   for (let i = 0; i < 100; i++) worklet.process([], [output]);
   assert.equal(output[0][127], 0); assert.ok(worklet.count <= 1);
 });
+
+test("waits for a cushion before playing, and again after running dry", () => {
+  const worklet = processor();
+  const output = [new Float32Array(128), new Float32Array(128)];
+  const push = (frames: number) => worklet.port.onmessage({ data: new Int16Array(frames * 2).fill(16384).buffer });
+  push(441); worklet.process([], [output]);
+  assert.equal(output[0][127], 0);
+  push(2646); worklet.process([], [output]);
+  assert.equal(output[0][0], 0.5);
+  for (let i = 0; i < 40; i++) worklet.process([], [output]);
+  push(441); worklet.process([], [output]);
+  assert.equal(output[0][127], 0);
+  push(2646); worklet.process([], [output]);
+  assert.equal(output[0][0], 0.5);
+});
